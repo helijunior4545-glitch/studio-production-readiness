@@ -1,0 +1,72 @@
+name: Studio OCI web
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  packages: write
+  statuses: write
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: readiness
+          POSTGRES_PASSWORD: disposable-ci-password
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build ARM64 image
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}-studio-web"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker build --pull -t "$IMAGE:$GITHUB_SHA" .
+          test "$(docker image inspect --format '{{.Architecture}}' "$IMAGE:$GITHUB_SHA")" = arm64
+          test "$(docker image inspect --format '{{.Config.User}}' "$IMAGE:$GITHUB_SHA")" = '10001:10001'
+          test "$(docker image inspect --format '{{len .Config.OnBuild}}' "$IMAGE:$GITHUB_SHA")" = 0
+          test "$(docker image inspect --format '{{len .Config.Volumes}}' "$IMAGE:$GITHUB_SHA")" = 0
+      - name: Validate immutable runtime with PostgreSQL
+        env:
+          SECRET_KEY: ci-only-secret-not-for-production-01234567890123456789
+          ALLOWED_HOSTS: localhost,127.0.0.1
+          DATABASE_URL: postgresql://postgres:disposable-ci-password@127.0.0.1:5432/readiness
+          STUDIO_ADMIN_USERNAME: ci-admin
+          STUDIO_ADMIN_PASSWORD: CI-Only-Disposable-Admin-47!x
+        run: |
+          set -euo pipefail
+          # Host networking is used only on the disposable CI runner.
+          start() {
+            docker run -d --name readiness-ci --network host --read-only --tmpfs /tmp:rw,noexec,nosuid,size=67108864 --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 -e SECRET_KEY -e ALLOWED_HOSTS -e DATABASE_URL -e STUDIO_ADMIN_USERNAME -e STUDIO_ADMIN_PASSWORD "$IMAGE:$GITHUB_SHA"
+          }
+          check() {
+            curl --retry 25 --retry-connrefused --retry-delay 1 --retry-all-errors --max-time 5 --fail --silent --show-error http://127.0.0.1:8000/health/ready | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and all(d[k] is True for k in ("postgresql_verified","schema_ready","external_dependency_verified"))'
+            curl --fail --silent --show-error http://127.0.0.1:8000/static/desk/style.css >/dev/null
+            curl --fail --silent --show-error http://127.0.0.1:8000/static/admin/css/base.css >/dev/null
+          }
+          trap 'docker logs readiness-ci 2>/dev/null || true; docker rm -f readiness-ci >/dev/null 2>&1 || true' EXIT
+          start
+          check
+          docker exec readiness-ci python manage.py shell -c 'from django.contrib.auth import get_user_model; from desk.models import Ticket; u=get_user_model().objects.get(username="ci-admin"); assert u.is_superuser; Ticket.objects.create(owner=u,title="Persistence",description="CI test")'
+          docker rm -f readiness-ci
+          unset STUDIO_ADMIN_USERNAME STUDIO_ADMIN_PASSWORD
+          start
+          check
+          docker exec readiness-ci python manage.py shell -c 'from desk.models import Ticket; assert Ticket.objects.filter(title="Persistence").exists()'
+      - name: Publish tested digest and commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          DIGEST="$(docker image inspect "$IMAGE:$GITHUB_SHA" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -F "$IMAGE@sha256:" | head -n1)"
+          [[ "$DIGEST" =~ @sha256:[a-f0-9]{64}$ ]]
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=lojasnova/studio-web -f target_url="https://$DIGEST" -f description="Verified ARM64 OCI runtime"
