@@ -20,3 +20,7 @@ Check /health/ready (public, HTTP 200 only with PostgreSQL and expected schema).
 ## Local CI
 
 Set SECRET_KEY, ALLOWED_HOSTS and DATABASE_URL for a disposable PostgreSQL 16 instance. Run `python manage.py migrate --noinput`, `python manage.py collectstatic --noinput`, `python manage.py test --noinput`. CI uses disposable credentials only. The application has no SQLite fallback.
+
+## OCI deployment (build offloaded to GitHub Actions)
+
+Use **Imagem OCI** with port 8000 and /health/ready. The studio-web workflow builds and validates the ARM64 image, publishes a digest to GHCR and registers lojasnova/studio-web. Ensure the package is readable by the Studio agent. Add the PostgreSQL primary resource. The image runs its own locked migrations, so leave Studio migrate disabled; the image supplies its own start command. Retain the existing strong SECRET_KEY or set one in Studio, and set ALLOWED_HOSTS to the exact Studio public hostname and CSRF_TRUSTED_ORIGINS to its HTTPS origin. Never enter secrets in GitHub source or build arguments. Keep the Django profile as a separate managed-builder test; OCI success does not prove generic Django source builds.
