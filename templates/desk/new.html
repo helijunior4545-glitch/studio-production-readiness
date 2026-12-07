@@ -1,0 +1,1 @@
+{% extends "base.html" %}{% block content %}<section class="panel narrow"><a href="/">← Requests</a><h1>New request</h1><form method="post">{% csrf_token %}{{ form.as_p }}<button>Create request</button></form></section>{% endblock %}
