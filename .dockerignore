@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!manage.py
+!oci_start.py
+!config/
+!config/**
+!desk/
+!desk/**
+!templates/
+!templates/**
+**/__pycache__/
+**/*.pyc
+**/.env*
